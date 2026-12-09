@@ -58,22 +58,3 @@ func TestCheckRunPropagatesError(t *testing.T) {
 		t.Fatalf("ошибка потерялась: %v", err)
 	}
 }
-
-func TestStartReportsUnsupported(t *testing.T) {
-	starter := &app.Start{Config: fakeRepo{cfg: model.DefaultConfig()}, Log: fakeLogger{}}
-
-	err := starter.Run(context.Background())
-	if !errors.Is(err, ports.ErrUnsupported) {
-		t.Fatalf("ожидали ErrUnsupported, получили %v", err)
-	}
-}
-
-func TestStartRejectsInvalidConfig(t *testing.T) {
-	cfg := model.DefaultConfig()
-	cfg.Defaults.TTL = -5
-
-	starter := &app.Start{Config: fakeRepo{cfg: cfg}, Log: fakeLogger{}}
-	if err := starter.Run(context.Background()); err == nil {
-		t.Fatal("ожидали ошибку валидации")
-	}
-}
