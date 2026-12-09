@@ -1,7 +1,7 @@
 package main
 
-import "fmt"
+import "github.com/Talos-hub/GoHomeDPI/internal/cmd"
 
 func main() {
-	fmt.Println("Hello dpi")
+	cmd.Execute()
 }
