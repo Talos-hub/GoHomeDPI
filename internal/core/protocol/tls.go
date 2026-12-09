@@ -180,3 +180,29 @@ func (c *ClientHello) String() string {
 	return fmt.Sprintf("ClientHello{sni=%q, offset=%d, record=%d, payload=%d}",
 		c.SNI, c.SNIOffset, c.RecordLength, c.PayloadLength)
 }
+
+// ReplaceSNI возвращает копию ClientHello с другим именем хоста.
+//
+// Длина имени обязана совпадать: иначе поедут длины TLS-записи и handshake,
+// а такой пакет уже не является копией исходного потока (для фейка это важно —
+// он должен выглядеть правдоподобно, но не обязан совпадать по длине с
+// настоящим пакетом; ограничение оставлено сознательно, чтобы не пересчитывать
+// все длины вложенных структур).
+func ReplaceSNI(payload []byte, replacement string) ([]byte, error) {
+	hello, err := ParseClientHello(payload)
+	if err != nil {
+		return nil, err
+	}
+	if hello.SNI == "" {
+		return nil, errors.New("protocol: в ClientHello нет SNI")
+	}
+	if len(replacement) != len(hello.SNI) {
+		return nil, fmt.Errorf("protocol: замена длиной %d не совпадает с SNI длиной %d",
+			len(replacement), len(hello.SNI))
+	}
+
+	result := make([]byte, len(payload))
+	copy(result, payload)
+	copy(result[hello.SNIOffset:hello.SNIOffset+len(replacement)], replacement)
+	return result, nil
+}
