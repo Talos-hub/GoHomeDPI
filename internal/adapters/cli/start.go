@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"time"
+
 	"github.com/spf13/cobra"
 
 	"github.com/Talos-hub/GoHomeDPI/internal/adapters/windivert"
 	"github.com/Talos-hub/GoHomeDPI/internal/app"
+	"github.com/Talos-hub/GoHomeDPI/internal/core/autottl"
 )
 
 func (r *runner) startCommand() *cobra.Command {
@@ -31,7 +34,12 @@ WinDivert64.sys рядом с программой. Прервать — Ctrl+C.
 			}
 			defer func() { _ = capture.Close() }()
 
-			runner := &app.Run{Config: env.repo, IO: capture, Log: env.log}
+			runner := &app.Run{
+				Config: env.repo,
+				IO:     capture,
+				Log:    env.log,
+				TTL:    autottl.New(5 * time.Minute),
+			}
 			return runner.Run(cmd.Context())
 		},
 	}

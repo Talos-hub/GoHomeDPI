@@ -15,23 +15,37 @@ import (
 // errFakeTTL — не удалось собрать фейковый пакет.
 var errFakeTTL = errors.New("desync: не удалось собрать фейковый пакет")
 
+// TTLSource подсказывает TTL для фейка по адресу сервера.
+type TTLSource interface {
+	FakeTTL(server string) (int, bool)
+}
+
+// Decision — что делать с кадром и что об этом стоит записать в лог.
+type Decision struct {
+	Actions  []model.Action
+	Host     string
+	Segments int
+	FakeTTL  int
+}
+
 // Decider применяет стратегию к кадрам.
 type Decider struct {
 	Config model.Config
+	TTL    TTLSource
 }
 
-// Decide возвращает действия для одного кадра.
+// Decide возвращает решение для одного кадра.
 //
 // Не-TCP и не-ClientHello проходят без изменений: лучше пропустить пакет,
 // чем сломать соединение, которое мы не поняли.
-func (d *Decider) Decide(frame model.Frame) ([]model.Action, error) {
+func (d *Decider) Decide(frame model.Frame) (Decision, error) {
 	if frame.Direction != model.DirectionOutbound {
 		return passThrough(), nil
 	}
 
 	parsed, err := packet.Parse(frame.Data)
 	if err != nil {
-		return nil, err
+		return Decision{}, err
 	}
 	if !parsed.IsTCP() || len(parsed.Payload) == 0 || !protocol.IsClientHello(parsed.Payload) {
 		return passThrough(), nil
@@ -43,21 +57,34 @@ func (d *Decider) Decide(frame model.Frame) ([]model.Action, error) {
 	}
 
 	resolution := strategy.Resolve(d.Config, hello.SNI)
-	plan, err := strategy.PlanClientHello(parsed.Payload, resolution.Strategy)
-	if err != nil {
-		return nil, err
+	strategyConfig := resolution.Strategy
+
+	// Автоподбор TTL: если включён или TTL не задан явно, берём оценку хопов.
+	if d.TTL != nil && (d.Config.Autottl.Enabled || strategyConfig.TTL == 0) {
+		if ttl, ok := d.TTL.FakeTTL(parsed.Dst.String()); ok {
+			strategyConfig.TTL = ttl
+		}
 	}
 
-	actions := make([]model.Action, 0, 2+len(plan.Segments)*plan.Repeats)
+	plan, err := strategy.PlanClientHello(parsed.Payload, strategyConfig)
+	if err != nil {
+		return Decision{}, err
+	}
+
+	decision := Decision{
+		Host:     hello.SNI,
+		Segments: len(plan.Segments),
+	}
 	// Исходный кадр не отправляем: вместо него уйдут сегменты.
-	actions = append(actions, model.Action{Kind: model.ActionDrop})
+	decision.Actions = append(decision.Actions, model.Action{Kind: model.ActionDrop})
 
 	if plan.Fake != nil {
-		fake, err := fakeFrame(parsed, hello, plan.Fake.TTL)
-		if err != nil {
-			return nil, err
+		fake, fakeErr := fakeFrame(parsed, hello, plan.Fake.TTL)
+		if fakeErr != nil {
+			return Decision{}, fakeErr
 		}
-		actions = append(actions, model.Action{Kind: model.ActionInject, Frame: fake})
+		decision.FakeTTL = plan.Fake.TTL
+		decision.Actions = append(decision.Actions, model.Action{Kind: model.ActionInject, Frame: fake})
 	}
 
 	ranges := make([]packet.Range, 0, len(plan.Segments))
@@ -67,19 +94,19 @@ func (d *Decider) Decide(frame model.Frame) ([]model.Action, error) {
 
 	frames, err := parsed.SplitTCP(ranges)
 	if err != nil {
-		return nil, err
+		return Decision{}, err
 	}
 
 	for repeat := 0; repeat < plan.Repeats; repeat++ {
 		for _, raw := range frames {
-			actions = append(actions, model.Action{
+			decision.Actions = append(decision.Actions, model.Action{
 				Kind:  model.ActionInject,
 				Frame: &model.Frame{Data: raw, Direction: frame.Direction},
 			})
 		}
 	}
 
-	return actions, nil
+	return decision, nil
 }
 
 // fakeFrame собирает пакет-приманку: та же структура, но чужой SNI и малый TTL,
@@ -112,6 +139,6 @@ func fakeFrame(parsed *packet.Packet, hello *protocol.ClientHello, ttl int) (*mo
 	return &model.Frame{Data: withTTL, Direction: model.DirectionOutbound}, nil
 }
 
-func passThrough() []model.Action {
-	return []model.Action{{Kind: model.ActionPass}}
+func passThrough() Decision {
+	return Decision{Actions: []model.Action{{Kind: model.ActionPass}}}
 }

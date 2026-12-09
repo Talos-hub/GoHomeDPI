@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Talos-hub/GoHomeDPI/internal/core/autottl"
 	"github.com/Talos-hub/GoHomeDPI/internal/core/desync"
 	"github.com/Talos-hub/GoHomeDPI/internal/core/model"
+	"github.com/Talos-hub/GoHomeDPI/internal/core/packet"
 	"github.com/Talos-hub/GoHomeDPI/internal/core/validate"
 	"github.com/Talos-hub/GoHomeDPI/internal/ports"
 )
@@ -15,6 +17,8 @@ type Run struct {
 	Config ports.ConfigRepo
 	IO     ports.PacketIO
 	Log    ports.Logger
+	// TTL — оценщик хопов до сервера; может быть nil.
+	TTL *autottl.Estimator
 }
 
 // Run запускает обработку до отмены контекста или ошибки драйвера.
@@ -27,7 +31,7 @@ func (r *Run) Run(ctx context.Context) error {
 		return err
 	}
 
-	decider := desync.Decider{Config: cfg}
+	decider := desync.Decider{Config: cfg, TTL: r.ttlSource()}
 	r.Log.Info("перехват запущен")
 
 	for {
@@ -39,7 +43,10 @@ func (r *Run) Run(ctx context.Context) error {
 			return err
 		}
 
-		actions, err := decider.Decide(frame)
+		// Входящие пакеты не трогаем, но по их TTL учимся расстоянию до сервера.
+		r.observeServerTTL(frame)
+
+		decision, err := decider.Decide(frame)
 		if err != nil {
 			// Не поняли пакет — отправляем как есть: сломать соединение хуже,
 			// чем пропустить один кадр без обработки.
@@ -51,19 +58,48 @@ func (r *Run) Run(ctx context.Context) error {
 			continue
 		}
 
-		toSend := framesToSend(actions, frame)
+		toSend := framesToSend(decision.Actions, frame)
 		if len(toSend) == 0 {
 			continue
 		}
 
-		r.Log.Debug("десинхронизация",
-			ports.Attr{Key: "actions", Value: len(actions)},
-			ports.Attr{Key: "out", Value: len(toSend)})
+		if decision.Segments > 0 {
+			r.Log.Info("разрез ClientHello",
+				ports.Attr{Key: "host", Value: decision.Host},
+				ports.Attr{Key: "segments", Value: decision.Segments},
+				ports.Attr{Key: "fake_ttl", Value: decision.FakeTTL},
+				ports.Attr{Key: "out", Value: len(toSend)})
+		}
 
 		if err := r.IO.Send(ctx, toSend...); err != nil {
 			return err
 		}
 	}
+}
+
+// observeServerTTL запоминает TTL пакетов, пришедших от сервера на 443.
+func (r *Run) observeServerTTL(frame model.Frame) {
+	if r.TTL == nil || frame.Direction != model.DirectionInbound {
+		return
+	}
+
+	parsed, err := packet.Parse(frame.Data)
+	if err != nil || !parsed.IsTCP() || parsed.SrcPort != 443 {
+		return
+	}
+
+	if hops, ok := r.TTL.Observe(parsed.Src.String(), parsed.TTL); ok {
+		r.Log.Debug("оценка хопов до сервера",
+			ports.Attr{Key: "server", Value: parsed.Src.String()},
+			ports.Attr{Key: "hops", Value: hops})
+	}
+}
+
+func (r *Run) ttlSource() desync.TTLSource {
+	if r.TTL == nil {
+		return nil
+	}
+	return r.TTL
 }
 
 // framesToSend превращает решения в кадры: pass — исходный, inject — новый,

@@ -57,7 +57,7 @@ func TestPlannedSegmentsHideSNIFromSimpleDPI(t *testing.T) {
 		t.Fatalf("BuildIPv4TCP: %v", err)
 	}
 
-	actions, err := (&desync.Decider{Config: model.DefaultConfig()}).Decide(
+	decision, err := (&desync.Decider{Config: model.DefaultConfig()}).Decide(
 		model.Frame{Data: raw, Direction: model.DirectionOutbound})
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
@@ -65,7 +65,7 @@ func TestPlannedSegmentsHideSNIFromSimpleDPI(t *testing.T) {
 
 	simulator := testdpi.New(false)
 	firstPayload := true
-	for _, action := range actions {
+	for _, action := range decision.Actions {
 		if action.Kind != model.ActionInject || action.Frame == nil {
 			continue
 		}

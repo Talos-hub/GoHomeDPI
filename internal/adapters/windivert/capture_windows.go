@@ -25,7 +25,7 @@ import (
 //
 // not impostor отсекает пакеты, которые выпустили мы сами: без этого
 // инжект вернулся бы в обработчик и получилась бы петля.
-const DefaultFilter = "outbound and tcp.DstPort == 443 and tcp.PayloadLength > 0 and not impostor"
+const DefaultFilter = "not impostor and (outbound and tcp.DstPort == 443 and tcp.PayloadLength > 0 or inbound and tcp.SrcPort == 443)"
 
 const (
 	layerNetwork = 0
